@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>PhoneRemote</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; background:#0b0b0d; color:#eee; font-family:system-ui,-apple-system,sans-serif; height:100vh; overflow:hidden; touch-action:none; user-select:none; }
+  #stage { position:fixed; inset:0 0 76px 0; display:flex; align-items:center; justify-content:center; }
+  #screen { max-width:100%; max-height:100%; background:#000; display:block; touch-action:none; }
+  #bar { position:fixed; left:0; right:0; bottom:0; height:76px; display:flex; background:#161618; border-top:1px solid #262629; }
+  #bar button { flex:1; background:transparent; border:none; color:#d0d0d0; font-size:14px; font-weight:500; letter-spacing:.4px; }
+  #bar button:active { background:#2a2a2e; }
+  #hud { position:fixed; top:10px; left:12px; font-size:11px; color:#7a7a80; letter-spacing:.3px; pointer-events:none; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="screen"></canvas></div>
+<div id="hud">connecting…</div>
+<div id="bar">
+  <button data-k="back">← back</button>
+  <button data-k="home">home</button>
+  <button data-k="recents">recents</button>
+  <button data-k="volup">vol+</button>
+  <button data-k="voldown">vol−</button>
+  <button data-k="lock">lock</button>
+</div>
+<script>
+(() => {
+  const urlParams = new URLSearchParams(window.location.search);
+  const roomId = urlParams.get('room');
+  if (!roomId) {
+      document.getElementById('hud').textContent = "ERROR: Buka link dengan format ?room=ID";
+  }
+
+  const canvas = document.getElementById('screen');
+  const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+  const hud = document.getElementById('hud');
+  let ws, ready = false;
+  let lastTapPos = null, lastTapTime = 0;
+
+  function connect() {
+    if (!roomId) return;
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(`${proto}://${location.host}/?room=${roomId}&role=controller`);
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => { hud.textContent = `connected - Room: ${roomId}`; ready = true; };
+    ws.onclose = () => { hud.textContent = 'reconnecting…'; ready = false; setTimeout(connect, 2000); };
+    ws.onerror = () => { hud.textContent = 'error'; };
+    ws.onmessage = ev => {
+      if (typeof ev.data === 'string') {
+        try {
+          const m = JSON.parse(ev.data);
+          if (m.type === 'info') {
+            canvas.width = m.w; canvas.height = m.h;
+            canvas.style.aspectRatio = `${m.w} / ${m.h}`;
+          }
+        } catch (_) {}
+        return;
+      }
+      const blob = new Blob([ev.data], { type: 'image/jpeg' });
+      const url = URL.createObjectURL(blob);
+      const next = new Image();
+      next.onload = () => {
+        if (canvas.width !== next.width || canvas.height !== next.height) {
+          canvas.width = next.width; canvas.height = next.height;
+        }
+        ctx.drawImage(next, 0, 0);
+        URL.revokeObjectURL(url);
+      };
+      next.onerror = () => URL.revokeObjectURL(url);
+      next.src = url;
+    };
+  }
+
+  function send(obj) { if (ready && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+  function rel(ev) {
+    const r = canvas.getBoundingClientRect();
+    return [
+      Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)),
+      Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height))
+    ];
+  }
+
+  let down = null;
+
+  canvas.addEventListener('pointerdown', e => {
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    const [x, y] = rel(e);
+    down = { x, y, t: performance.now() };
+  }, { passive: false });
+
+  canvas.addEventListener('pointerup', e => {
+    e.preventDefault();
+    if (!down) return;
+    const [x, y] = rel(e);
+    const dt = performance.now() - down.t;
+    const dist = Math.hypot(x - down.x, y - down.y);
+
+    if (dist < 0.02 && dt < 280) {
+      const now = performance.now();
+      const isDouble = lastTapPos && (now - lastTapTime) < 320 && Math.hypot(x - lastTapPos[0], y - lastTapPos[1]) < 0.05;
+      send({ type: 'tap', x, y, count: isDouble ? 2 : 1 });
+      if (isDouble) { lastTapPos = null; } else { lastTapPos = [x, y]; lastTapTime = now; }
+    } else {
+      send({ type: 'swipe', x1: down.x, y1: down.y, x2: x, y2: y, dur: Math.max(120, Math.min(2000, dt)) });
+    }
+    down = null;
+  }, { passive: false });
+
+  canvas.addEventListener('pointercancel', () => { down = null; });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+  document.querySelectorAll('#bar button').forEach(b => {
+    b.addEventListener('click', () => {
+      const k = b.dataset.k;
+      if (k === 'volup')   return send({ type: 'vol', dir: 'up' });
+      if (k === 'voldown') return send({ type: 'vol', dir: 'down' });
+      return send({ type: 'key', action: k });
+    });
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>
